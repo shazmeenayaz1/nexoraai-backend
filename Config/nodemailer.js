@@ -5,6 +5,9 @@ dotenv.config();
 
 const transporter = nodemailer.createTransport({
   service: "gmail",
+  connectionTimeout: 8000,
+  greetingTimeout: 8000,
+  socketTimeout: 15000,
   auth: {
     user: process.env.Gmailuser,
     pass: process.env.Gmailpassword ? process.env.Gmailpassword.trim() : "",
@@ -15,6 +18,9 @@ const transporter = nodemailer.createTransport({
 /**
  * Send Email Verification Code
  */
+const escapedName = (name) => String(name || "User").replace(/[&<>"']/g, (character) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+
 export const sendVerificationEmail = async (toEmail, name, verifyCode) => {
   const mailOptions = {
     from: `"Nexora AI Support" <${process.env.Gmailuser}>`,
@@ -26,7 +32,7 @@ export const sendVerificationEmail = async (toEmail, name, verifyCode) => {
           <h2 style="color: #6C63FF; margin-bottom: 5px;">Nexora AI</h2>
           <p style="color: #94a3b8; font-size: 14px;">Email Verification Code</p>
         </div>
-        <p style="font-size: 15px; color: #e2e8f0;">Hello <strong>${name || "User"}</strong>,</p>
+        <p style="font-size: 15px; color: #e2e8f0;">Hello <strong>${escapedName(name)}</strong>,</p>
         <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">
           Thank you for signing up. Please use the verification code below to verify your account. This code is valid for <strong>15 minutes</strong>.
         </p>
@@ -59,7 +65,7 @@ export const sendPasswordResetEmail = async (toEmail, name, resetCode) => {
           <h2 style="color: #3ECFCF; margin-bottom: 5px;">Nexora AI</h2>
           <p style="color: #94a3b8; font-size: 14px;">Reset Your Password</p>
         </div>
-        <p style="font-size: 15px; color: #e2e8f0;">Hello <strong>${name || "User"}</strong>,</p>
+        <p style="font-size: 15px; color: #e2e8f0;">Hello <strong>${escapedName(name)}</strong>,</p>
         <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">
           We received a request to reset your password. Use the 6-digit code below to set a new password. This code will expire in <strong>15 minutes</strong>.
         </p>

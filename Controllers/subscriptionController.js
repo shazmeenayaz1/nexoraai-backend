@@ -1,115 +1,39 @@
 import User from "../Models/userModel.js";
+import { effectiveSubscription, plans } from "../Models/subscription.js";
 
-// @desc    Get current user subscription
-// @route   GET /api/subscription/current
-// @access  Private
-export const getSubscription = async (req, res) => {
-  try {
-    const user = await User.findById(req.user._id).select("subscription name email");
-    if (!user) {
-      return res.status(404).json({ success: false, message: "User not found" });
+export function getSubscription(req, res) {
+    return res.json({ success: true, subscription: effectiveSubscription(req.user.subscription) });
+}
+
+async function setPlan(req, res, plan) {
+    try {
+        const updatedUser = await User.findOneAndUpdate(
+            { _id: req.user._id, isVerified: true },
+            { $set: { subscription: { plan, status: "active", startDate: new Date() } } },
+            { returnDocument: "after", runValidators: true },
+        ).select("-password");
+        if (!updatedUser) return res.status(404).json({ success: false, message: "User not found." });
+
+        return res.json({
+            success: true,
+            message: plan === "Demo" ? "Demo plan selected." : "Free plan selected.",
+            user: updatedUser,
+            subscription: effectiveSubscription(updatedUser.subscription),
+        });
+    } catch (error) {
+        console.error("Subscription update failed:", error.code || error.name);
+        return res.status(500).json({ success: false, message: "Subscription service encountered an error." });
     }
+}
 
-    res.json({
-      success: true,
-      subscription: user.subscription || {
-        plan: "Free",
-        status: "active",
-        billingCycle: "monthly",
-      },
-    });
-  } catch (error) {
-    console.error("getSubscription error:", error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// @desc    Upgrade / change subscription plan
-// @route   POST /api/subscription/upgrade
-// @access  Private
-export const upgradeSubscription = async (req, res) => {
-  try {
-    const { plan, billingCycle = "monthly", paymentMethod = "card", last4 = "4242" } = req.body;
-
-    const validPlans = ["Free", "Pro", "Enterprise"];
-    if (!validPlans.includes(plan)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid subscription plan. Choose Free, Pro, or Enterprise.",
-      });
+export function upgradeSubscription(req, res) {
+    const { plan } = req.body || {};
+    if (!plans.includes(plan)) {
+        return res.status(400).json({ success: false, message: "Choose Free or Demo." });
     }
+    return setPlan(req, res, plan);
+}
 
-    const now = new Date();
-    const renewDate = new Date();
-    if (billingCycle === "annual") {
-      renewDate.setFullYear(now.getFullYear() + 1);
-    } else {
-      renewDate.setMonth(now.getMonth() + 1);
-    }
-
-    let amountPaid = 0;
-    if (plan === "Pro") {
-      amountPaid = billingCycle === "annual" ? 190 : 19;
-    } else if (plan === "Enterprise") {
-      amountPaid = billingCycle === "annual" ? 490 : 49;
-    }
-
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user._id,
-      {
-        subscription: {
-          plan,
-          status: "active",
-          billingCycle,
-          startDate: now,
-          renewDate: plan === "Free" ? null : renewDate,
-          amountPaid,
-        },
-      },
-      { new: true }
-    ).select("-password");
-
-    res.json({
-      success: true,
-      message: `Successfully upgraded to ${plan} Plan!`,
-      user: updatedUser,
-      subscription: updatedUser.subscription,
-    });
-  } catch (error) {
-    console.error("upgradeSubscription error:", error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-// @desc    Cancel subscription
-// @route   POST /api/subscription/cancel
-// @access  Private
-export const cancelSubscription = async (req, res) => {
-  try {
-    const updatedUser = await User.findByIdAndUpdate(
-      req.user._id,
-      {
-        subscription: {
-          plan: "Free",
-          status: "active",
-          billingCycle: "monthly",
-          startDate: new Date(),
-          renewDate: null,
-          amountPaid: 0,
-        },
-      },
-      { new: true }
-    ).select("-password");
-
-    res.json({
-      success: true,
-      message: "Subscription successfully canceled. Reverted to Free plan.",
-      user: updatedUser,
-      subscription: updatedUser.subscription,
-    });
-  } catch (error) {
-    console.error("cancelSubscription error:", error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
+export function cancelSubscription(req, res) {
+    return setPlan(req, res, "Free");
+}

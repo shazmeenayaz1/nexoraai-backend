@@ -1,19 +1,22 @@
 import multer from "multer";
-import { CloudinaryStorage } from "multer-storage-cloudinary";
 import cloudinary from "./cloudinary.js";
+import { withDirectUpload } from "../Routes/transferRoutes.js";
 
-const storage = new CloudinaryStorage({
-  cloudinary: cloudinary,
-  params: {
-    folder: "aiproject_users",
-    allowed_formats: ["jpg", "jpeg", "png", "webp"],
-    transformation: [{ width: 500, height: 500, crop: "limit" }],
-  },
-});
+export const parseProfileImage = withDirectUpload(multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+}).single("image"));
 
-const upload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB max
-});
-
-export default upload;
+export async function storeProfileImage(file) {
+    if (!file) return undefined;
+    const result = await new Promise((resolve, reject) => {
+        const upload = cloudinary.uploader.upload_stream({
+            folder: "aiproject_users",
+            allowed_formats: ["jpg", "jpeg", "png", "webp"],
+            transformation: [{ width: 500, height: 500, crop: "limit" }],
+        }, (error, image) => error ? reject(error) : resolve(image));
+        upload.on("error", reject);
+        upload.end(file.buffer);
+    });
+    return result.secure_url;
+}

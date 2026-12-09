@@ -1,4 +1,3 @@
-import { PDFParse } from "pdf-parse";
 import mammoth from "mammoth";
 
 // ============================================================================
@@ -477,14 +476,16 @@ async function extractResumeText(file) {
   const ext = (file.originalname || "").toLowerCase();
 
   if (ext.endsWith(".pdf")) {
+    let parser;
     try {
-      const parser = new PDFParse({ data: file.buffer });
+      const { PDFParse } = await import("pdf-parse");
+      parser = new PDFParse({ data: file.buffer });
       const data = await parser.getText();
-      await parser.destroy();
       return data?.text || "";
-    } catch (e) {
-      console.warn("PDF extraction error:", e.message);
+    } catch {
       return "";
+    } finally {
+      if (parser) await parser.destroy().catch(() => {});
     }
   } else if (ext.endsWith(".docx") || ext.endsWith(".doc")) {
     try {
@@ -582,10 +583,14 @@ export const parseResume = async (req, res) => {
 // Controller: Main AI Career Analyzer Endpoint
 export const analyzeCareer = async (req, res) => {
   try {
-    let { targetRole, skills, education, experience, jobDescription = "" } = req.body;
+    let { targetRole, skills, education, experience, jobDescription = "" } = req.body || {};
 
-    if (!targetRole || !targetRole.trim()) {
+    if (typeof targetRole !== "string" || !targetRole.trim()) {
       return res.status(400).json({ success: false, message: "Target job role is required." });
+    }
+    if (typeof jobDescription !== "string" || (Array.isArray(skills) && skills.some((skill) => typeof skill !== "string")) ||
+        [education, experience].some((value) => value != null && typeof value !== "string" && typeof value !== "number")) {
+      return res.status(400).json({ success: false, message: "Invalid career analysis fields." });
     }
 
     // If resume was attached, optionally augment
@@ -600,7 +605,7 @@ export const analyzeCareer = async (req, res) => {
     // Normalize candidate skills array
     let candidateSkillsList = [];
     if (Array.isArray(skills)) {
-      candidateSkillsList = skills;
+      candidateSkillsList = skills.map(skill => skill.trim()).filter(Boolean);
     } else if (typeof skills === "string") {
       candidateSkillsList = skills.split(/[,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
     }
@@ -652,8 +657,7 @@ export const analyzeCareer = async (req, res) => {
         candidateSkillsList.some(cs => {
           const cleanCs = cs.replace(/[-.\s_]/g, "").toLowerCase();
           return cleanCs === cleanKey ||
-            meta.synonyms.some(syn => cleanCs === syn.replace(/[-.\s_]/g, "").toLowerCase()) ||
-            cleanCs.includes(cleanKey) || cleanKey.includes(cleanCs);
+            meta.synonyms.some(syn => cleanCs === syn.replace(/[-.\s_]/g, "").toLowerCase());
         });
 
       if (isMatched) {
@@ -672,22 +676,14 @@ export const analyzeCareer = async (req, res) => {
       }
     });
 
-    // Fallbacks if candidate entered totally unique or zero matching skills
-    if (matchedSkills.length === 0) {
-      matchedSkills.push({ name: candidateSkillsList[0] || "Foundational Problem Solving", category: "Core", status: "Matched" });
-    }
-    if (missingSkills.length === 0) {
-      missingSkills.push({ name: "Advanced System Architecture", category: "Advanced", priority: "Medium", status: "Missing" });
-    }
-
     // 4. Calculate Career Match Score
     const totalRequired = matchedSkills.length + missingSkills.length;
     const skillsRatio = matchedSkills.length / Math.max(1, totalRequired);
-    const skillsScore = Math.min(95, Math.max(35, Math.round(skillsRatio * 100)));
+    const skillsScore = Math.round(skillsRatio * 100);
 
-    const expNum = parseInt((experience || "1").match(/\d+/) || [1], 10);
-    const experienceScore = Math.min(95, Math.max(50, Math.round((expNum / domainProfile.experienceBaseline) * 85)));
-    const domainScore = Math.min(92, Math.max(45, Math.round(skillsScore * 0.9 + 8)));
+    const expNum = Number.parseInt(String(experience ?? "").match(/\d+/)?.[0] ?? "0", 10);
+    const experienceScore = Math.min(100, Math.round((expNum / domainProfile.experienceBaseline) * 100));
+    const domainScore = Math.round(100 * benchmarkSkills.filter(key => targetRequiredSkills.has(key) && matchedSkills.some(skill => skill.name === (SKILL_TAXONOMY[key]?.label || key))).length / Math.max(1, benchmarkSkills.length));
 
     const overallScore = Math.round(skillsScore * 0.55 + experienceScore * 0.25 + domainScore * 0.2);
 

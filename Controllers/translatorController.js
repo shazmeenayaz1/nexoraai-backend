@@ -1,15 +1,23 @@
 export const translateText = async (req, res) => {
   try {
-    const { text, from = 'auto', to = 'en' } = req.body;
+    const { text, from = 'auto', to = 'en' } = req.body || {};
 
-    if (!text || !text.trim()) {
+    if (typeof text !== 'string' || !text.trim()) {
       return res.status(400).json({ success: false, message: 'Text is required for translation.' });
+    }
+    const language = /^[a-z]{2,8}(?:-[a-z0-9]{2,8}){0,3}$/i;
+    if (typeof from !== 'string' || typeof to !== 'string' || !language.test(from) || !language.test(to)) {
+      return res.status(400).json({ success: false, message: 'Invalid translation language.' });
+    }
+    if (Buffer.byteLength(text) > 15000) {
+      return res.status(413).json({ success: false, message: 'Translate a shorter section of text.' });
     }
 
     // Attempt 1: Google Translate GTX public endpoint
     try {
       const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(from)}&tl=${encodeURIComponent(to)}&dt=t&q=${encodeURIComponent(text)}`;
       const response = await fetch(gtxUrl, {
+        signal: AbortSignal.timeout(8000),
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         },
@@ -28,17 +36,17 @@ export const translateText = async (req, res) => {
           });
         }
       }
-    } catch (gErr) {
-      console.warn('Google GTX error, trying MyMemory fallback...', gErr.message);
+    } catch {
+      // The secondary provider may be available when the primary times out.
     }
 
     // Attempt 2: MyMemory API fallback
     try {
       const myMemoryUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(from)}|${encodeURIComponent(to)}`;
-      const mmRes = await fetch(myMemoryUrl);
+      const mmRes = await fetch(myMemoryUrl, { signal: AbortSignal.timeout(8000) });
       if (mmRes.ok) {
         const mmData = await mmRes.json();
-        if (mmData?.responseData?.translatedText) {
+        if (Number(mmData?.responseStatus) === 200 && mmData?.responseData?.translatedText) {
           return res.json({
             success: true,
             translatedText: mmData.responseData.translatedText,
@@ -48,8 +56,8 @@ export const translateText = async (req, res) => {
           });
         }
       }
-    } catch (mmErr) {
-      console.warn('MyMemory fallback error:', mmErr.message);
+    } catch {
+      // Both providers failed.
     }
 
     return res.status(502).json({
@@ -57,10 +65,10 @@ export const translateText = async (req, res) => {
       message: 'Translation services temporarily unavailable.',
     });
   } catch (error) {
-    console.error('Translate controller error:', error);
+    console.error('Translate controller error:', error.code || error.name);
     return res.status(500).json({
       success: false,
-      message: error.message || 'Server error during translation.',
+      message: 'Server error during translation.',
     });
   }
 };

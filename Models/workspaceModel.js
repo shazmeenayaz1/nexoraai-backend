@@ -35,7 +35,7 @@ const workspaceSchema = new mongoose.Schema(
           {
             id: String,
             name: String,
-            type: String,
+            type: { type: String },
             size: String,
             meta: String,
             date: String,
@@ -61,5 +61,14 @@ const workspaceSchema = new mongoose.Schema(
 );
 
 const Workspace = mongoose.model("Workspace", workspaceSchema);
+
+export const savedConversationCount = { $size: { $filter: {
+  input: { $objectToArray: { $ifNull: ["$aiChat.histories", {}] } },
+  as: "history",
+  cond: { $and: [
+    { $in: ["$$history.k", { $ifNull: ["$aiChat.conversations.id", []] }] },
+    { $gt: [{ $size: { $cond: [{ $isArray: "$$history.v" }, "$$history.v", []] } }, 0] },
+  ] },
+} } };
 
 export default Workspace;

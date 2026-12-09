@@ -1,11 +1,7 @@
-import { createRequire } from "module";
-const require = createRequire(import.meta.url);
-
 import mammoth from "mammoth";
-const PDFDocument = require("pdfkit");
-import { PDFParse } from "pdf-parse";
+import PDFDocument from "pdfkit";
+import { sendDownload } from "../Config/sendPayload.js";
 import { Document, Paragraph, TextRun, HeadingLevel, Packer } from "docx";
-import sharp from "sharp";
 
 // ─── Word to PDF ────────────────────────────────────────────
 export const wordToPdf = async (req, res) => {
@@ -17,7 +13,12 @@ export const wordToPdf = async (req, res) => {
     const buffer = req.file.buffer;
 
     // Extract raw text from .docx using mammoth
-    const { value: text } = await mammoth.extractRawText({ buffer });
+    let text;
+    try {
+      ({ value: text } = await mammoth.extractRawText({ buffer }));
+    } catch {
+      return res.status(400).json({ success: false, message: "Upload a readable .docx Word document." });
+    }
 
     if (!text || text.trim().length === 0) {
       return res.status(400).json({ success: false, message: "No readable text content found in document" });
@@ -32,10 +33,7 @@ export const wordToPdf = async (req, res) => {
       const pdfBuffer = Buffer.concat(chunks);
       const filename = req.file.originalname.replace(/\.(docx|doc)$/i, "") + "_converted.pdf";
 
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.setHeader("Content-Length", pdfBuffer.length);
-      res.send(pdfBuffer);
+      sendDownload(res, pdfBuffer, "application/pdf", filename);
     });
 
     // Title
@@ -56,8 +54,8 @@ export const wordToPdf = async (req, res) => {
 
     doc.end();
   } catch (error) {
-    console.error("Word to PDF conversion error:", error);
-    res.status(500).json({ success: false, message: error.message || "Conversion failed. Please try again." });
+    console.error("Word to PDF conversion error:", error.code || error.name);
+    res.status(500).json({ success: false, message: "Conversion failed. Please try again." });
   }
 };
 
@@ -70,8 +68,12 @@ export const pdfToWord = async (req, res) => {
     }
 
     const buffer = req.file.buffer;
+    if (!buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
+      return res.status(400).json({ success: false, message: "Upload a valid PDF document." });
+    }
 
     // Extract text from PDF using pdf-parse v2 PDFParse class
+    const { PDFParse } = await import("pdf-parse");
     parser = new PDFParse({ data: buffer });
     const data = await parser.getText();
     await parser.destroy();
@@ -149,18 +151,18 @@ export const pdfToWord = async (req, res) => {
     const docxBuffer = await Packer.toBuffer(doc);
     const filename = req.file.originalname.replace(/\.pdf$/i, "") + "_converted.docx";
 
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Content-Length", docxBuffer.length);
-    res.send(docxBuffer);
+    sendDownload(res, docxBuffer, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename);
   } catch (error) {
     if (parser) {
       try {
         await parser.destroy();
       } catch (_) {}
     }
-    console.error("PDF to Word conversion error:", error);
-    res.status(500).json({ success: false, message: error.message || "Conversion failed. Please try again." });
+    if (["InvalidPDFException", "PasswordException", "FormatError"].includes(error.name)) {
+      return res.status(400).json({ success: false, message: "Upload a readable PDF without password protection." });
+    }
+    console.error("PDF to Word conversion error:", error.code || error.name);
+    res.status(500).json({ success: false, message: "Conversion failed. Please try again." });
   }
 };
 
@@ -177,7 +179,11 @@ export const imageToPdf = async (req, res) => {
     if (files.length === 0) {
       return res.status(400).json({ success: false, message: "No images provided. Please upload at least one image." });
     }
+    if (files.reduce((total, file) => total + file.size, 0) > 100 * 1024 * 1024) {
+      return res.status(413).json({ success: false, message: "Choose images totaling 100 MiB or less." });
+    }
 
+    const { default: sharp } = await import("sharp");
     const doc = new PDFDocument({ autoFirstPage: false, margin: 0 });
     const chunks = [];
 
@@ -189,22 +195,22 @@ export const imageToPdf = async (req, res) => {
           ? files[0].originalname.replace(/\.[^/.]+$/, "") + "_converted.pdf"
           : "images_converted.pdf";
 
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.setHeader("Content-Length", pdfBuffer.length);
-      res.send(pdfBuffer);
+      sendDownload(res, pdfBuffer, "application/pdf", filename);
     });
 
     for (const file of files) {
       // Process with sharp: auto-orient via EXIF, convert to standard PNG buffer
-      const pngBuffer = await sharp(file.buffer)
-        .rotate()
-        .png()
-        .toBuffer();
-
-      const metadata = await sharp(pngBuffer).metadata();
-      const imgWidth = metadata.width || 595.28;
-      const imgHeight = metadata.height || 841.89;
+      let image;
+      try {
+        image = await sharp(file.buffer, { limitInputPixels: 64_000_000 })
+          .rotate().png().toBuffer({ resolveWithObject: true });
+      } catch {
+        doc.destroy();
+        return res.status(400).json({
+          success: false, message: "Each file must be a readable image with at most 64 megapixels.",
+        });
+      }
+      const { data: pngBuffer, info: { width: imgWidth, height: imgHeight } } = image;
 
       // Full Page Cover: Zero margins, edge-to-edge
       const isLandscape = imgWidth > imgHeight;
@@ -239,8 +245,8 @@ export const imageToPdf = async (req, res) => {
 
     doc.end();
   } catch (error) {
-    console.error("Image to PDF conversion error:", error);
-    res.status(500).json({ success: false, message: error.message || "Failed to convert images to PDF. Please try again." });
+    console.error("Image to PDF conversion error:", error.code || error.name);
+    res.status(500).json({ success: false, message: "Failed to convert images to PDF. Please try again." });
   }
 };
 

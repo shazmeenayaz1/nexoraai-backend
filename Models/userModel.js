@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { effectiveSubscription, plans } from "./subscription.js";
 
 const userSchema = new mongoose.Schema(
   {
@@ -31,6 +32,7 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    sessionVersion: { type: Number, default: 0 },
     verifycode: {
       type: String,
       default: null,
@@ -56,37 +58,33 @@ const userSchema = new mongoose.Schema(
       enum: ["user", "admin"],
       default: "user",
     },
+    adminStartPage: { type: String, enum: ["/admin", "/admin/users"] },
     subscription: {
       plan: {
         type: String,
-        enum: ["Free", "Pro", "Enterprise"],
+        enum: plans,
         default: "Free",
       },
       status: {
         type: String,
         default: "active",
       },
-      billingCycle: {
-        type: String,
-        enum: ["monthly", "annual"],
-        default: "monthly",
-      },
       startDate: {
         type: Date,
         default: Date.now,
-      },
-      renewDate: {
-        type: Date,
-        default: null,
-      },
-      amountPaid: {
-        type: Number,
-        default: 0,
       },
     },
   },
   {
     timestamps: true,
+    toJSON: {
+      transform(_document, user) {
+        for (const field of ["password", "verifycode", "verifycodeexp", "forgotpasswordcode",
+          "forgotpasswordcodeexp", "sessionVersion", "__v"]) delete user[field];
+        if (user.subscription) user.subscription = effectiveSubscription(user.subscription);
+        return user;
+      },
+    },
   }
 );
 

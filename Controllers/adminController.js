@@ -1,8 +1,19 @@
 import User from "../Models/userModel.js";
-import Workspace from "../Models/workspaceModel.js";
+import ToolUsage, { tools } from "../Models/toolUsage.js";
+import Workspace, { savedConversationCount } from "../Models/workspaceModel.js";
+import { effectiveSubscription, plans } from "../Models/subscription.js";
+
+const planGroup = {
+  $group: {
+    _id: { $cond: [{ $eq: ["$subscription.plan", "Demo"] }, "Demo", "Free"] },
+    count: { $sum: 1 },
+  },
+};
+const planCounts = (groups) => ({ Free: 0, Demo: 0, ...Object.fromEntries(groups.map(({ _id, count }) => [_id, count])) });
+const withEffectivePlan = (user) => ({ ...user, subscription: effectiveSubscription(user.subscription) });
 
 const getPageOptions = (query) => ({
-  page: Math.max(1, Number.parseInt(query.page, 10) || 1),
+  page: Math.min(100000, Math.max(1, Number.parseInt(query.page, 10) || 1)),
   limit: Math.min(50, Math.max(1, Number.parseInt(query.limit, 10) || 10)),
 });
 
@@ -19,12 +30,24 @@ const getSearchFilter = (search) => {
   return filter;
 };
 
+export const getUsage = async (_req, res) => {
+  const groups = await ToolUsage.aggregate([
+    { $group: { _id: "$tool", count: { $sum: "$requests" } } },
+  ]);
+  const counts = new Map(groups.map(({ _id, count }) => [_id, count]));
+  return res.json({
+    success: true,
+    tools: Object.entries(tools).map(([id, name]) => ({ id, name, count: counts.get(id) ?? 0 })),
+  });
+};
+
 export const getAdminProfile = async (req, res) => {
   const user = req.user;
   return res.status(200).json({
     success: true,
     user: {
       id: user._id,
+      adminStartPage: user.adminStartPage || "/admin",
       name: user.name,
       email: user.email,
       phone: user.phone,
@@ -35,13 +58,22 @@ export const getAdminProfile = async (req, res) => {
   });
 };
 
+export const updateAdminSettings = async (req, res) => {
+  const { adminStartPage } = req.body || {};
+  if (!["/admin", "/admin/users"].includes(adminStartPage)) {
+    return res.status(400).json({ success: false, message: "Choose an available admin page." });
+  }
+  await User.updateOne({ _id: req.user._id, role: "admin" }, { $set: { adminStartPage } });
+  return res.json({ success: true, adminStartPage });
+};
+
 export const getUsers = async (req, res) => {
   try {
     const { page, limit } = getPageOptions(req.query);
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const filter = getSearchFilter(search);
 
-    const [users, total, totalUsers, verifiedUsers, paidUsers] = await Promise.all([
+    const [users, total, totalUsers, verifiedUsers, demoUsers] = await Promise.all([
       User.find(filter)
         .select("name email phone image role isVerified subscription createdAt")
         .sort({ createdAt: -1 })
@@ -53,13 +85,13 @@ export const getUsers = async (req, res) => {
       User.countDocuments({ role: "user", isVerified: true }),
       User.countDocuments({
         role: "user",
-        "subscription.plan": { $in: ["Pro", "Enterprise"] },
+        "subscription.plan": "Demo",
       }),
     ]);
 
     return res.status(200).json({
       success: true,
-      users,
+      users: users.map(withEffectivePlan),
       pagination: {
         page,
         limit,
@@ -69,8 +101,8 @@ export const getUsers = async (req, res) => {
       stats: {
         totalUsers,
         verifiedUsers,
-        paidUsers,
-        freeUsers: totalUsers - paidUsers,
+        demoUsers,
+        freeUsers: totalUsers - demoUsers,
       },
     });
   } catch (error) {
@@ -85,13 +117,12 @@ export const getUsers = async (req, res) => {
 export const getOverview = async (req, res) => {
   try {
     const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const firstMonth = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const firstMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
 
     const [
       totalUsers,
       verifiedUsers,
-      activeSubscriptions,
       monthlySignups,
       planGroups,
       signupsByMonth,
@@ -100,21 +131,10 @@ export const getOverview = async (req, res) => {
     ] = await Promise.all([
       User.countDocuments({ role: "user" }),
       User.countDocuments({ role: "user", isVerified: true }),
-      User.countDocuments({
-        role: "user",
-        "subscription.plan": { $in: ["Pro", "Enterprise"] },
-        "subscription.status": "active",
-      }),
       User.countDocuments({ role: "user", createdAt: { $gte: monthStart } }),
       User.aggregate([
         { $match: { role: "user" } },
-        {
-          $group: {
-            _id: { $ifNull: ["$subscription.plan", "Free"] },
-            count: { $sum: 1 },
-            recordedAmount: { $sum: { $ifNull: ["$subscription.amountPaid", 0] } },
-          },
-        },
+        planGroup,
       ]),
       User.aggregate([
         { $match: { role: "user", createdAt: { $gte: firstMonth } } },
@@ -146,7 +166,7 @@ export const getOverview = async (req, res) => {
           $group: {
             _id: null,
             savedConversations: {
-              $sum: { $size: { $ifNull: ["$aiChat.conversations", []] } },
+              $sum: savedConversationCount,
             },
             savedFiles: {
               $sum: { $size: { $ifNull: ["$aiFiles.files", []] } },
@@ -158,35 +178,30 @@ export const getOverview = async (req, res) => {
 
     const signupCounts = new Map(signupsByMonth.map((item) => [item._id, item.count]));
     const signupHistory = Array.from({ length: 6 }, (_, index) => {
-      const month = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
-      const key = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5 + index, 1));
+      const key = `${month.getUTCFullYear()}-${String(month.getUTCMonth() + 1).padStart(2, "0")}`;
       return {
-        month: month.toLocaleDateString("en", { month: "short" }),
+        month: month.toLocaleDateString("en", { month: "short", timeZone: "UTC" }),
         count: signupCounts.get(key) || 0,
       };
     });
 
-    const planCounts = { Free: 0, Pro: 0, Enterprise: 0 };
-    let recordedPlanAmount = 0;
-    for (const group of planGroups) {
-      if (Object.hasOwn(planCounts, group._id)) planCounts[group._id] = group.count;
-      recordedPlanAmount += group.recordedAmount || 0;
-    }
+    const counts = planCounts(planGroups);
 
     return res.status(200).json({
       success: true,
       stats: {
         totalUsers,
         verifiedUsers,
-        activeSubscriptions,
+        activeDemoPlans: counts.Demo,
         monthlySignups,
-        recordedPlanAmount,
-        plans: planCounts,
+        plans: counts,
         savedConversations: workspaceTotals[0]?.savedConversations || 0,
         savedFiles: workspaceTotals[0]?.savedFiles || 0,
       },
       signupHistory,
-      recentUsers,
+      adminName: req.user.name,
+      recentUsers: recentUsers.map(withEffectivePlan),
     });
   } catch (error) {
     console.error("Admin overview error:", error);
@@ -203,9 +218,10 @@ export const getSubscriptions = async (req, res) => {
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const filter = getSearchFilter(search);
     const plan = typeof req.query.plan === "string" ? req.query.plan : "";
-    if (["Free", "Pro", "Enterprise"].includes(plan)) {
-      filter["subscription.plan"] = plan;
+    if (plan && !plans.includes(plan)) {
+      return res.status(400).json({ success: false, message: "Choose Free or Demo." });
     }
+    if (plan) filter["subscription.plan"] = plan === "Demo" ? "Demo" : { $ne: "Demo" };
 
     const [users, total, groups] = await Promise.all([
       User.find(filter)
@@ -217,25 +233,15 @@ export const getSubscriptions = async (req, res) => {
       User.countDocuments(filter),
       User.aggregate([
         { $match: { role: "user" } },
-        {
-          $group: {
-            _id: { $ifNull: ["$subscription.plan", "Free"] },
-            count: { $sum: 1 },
-            recordedAmount: { $sum: { $ifNull: ["$subscription.amountPaid", 0] } },
-          },
-        },
+        planGroup,
       ]),
     ]);
 
-    const summary = { Free: 0, Pro: 0, Enterprise: 0, recordedPlanAmount: 0 };
-    for (const group of groups) {
-      if (Object.hasOwn(summary, group._id)) summary[group._id] = group.count;
-      summary.recordedPlanAmount += group.recordedAmount || 0;
-    }
+    const summary = planCounts(groups);
 
     return res.status(200).json({
       success: true,
-      users,
+      users: users.map(withEffectivePlan),
       summary,
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
@@ -254,12 +260,15 @@ export const getFiles = async (req, res) => {
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
     const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const pipeline = [
+      { $project: { user: 1, "aiFiles.files.id": 1, "aiFiles.files._id": 1, "aiFiles.files.name": 1,
+        "aiFiles.files.type": 1, "aiFiles.files.size": 1, "aiFiles.files.date": 1, "aiFiles.files.status": 1 } },
       { $unwind: "$aiFiles.files" },
       {
         $lookup: {
           from: User.collection.name,
           localField: "user",
           foreignField: "_id",
+          pipeline: [{ $project: { name: 1, email: 1, role: 1 } }],
           as: "owner",
         },
       },
@@ -332,7 +341,7 @@ export const getActivity = async (req, res) => {
         .lean(),
       User.find({
         role: "user",
-        "subscription.plan": { $in: ["Pro", "Enterprise"] },
+        "subscription.plan": "Demo",
       })
         .select("name email subscription.plan subscription.startDate")
         .sort({ "subscription.startDate": -1 })

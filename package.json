@@ -4,9 +4,12 @@
   "description": "",
   "main": "app.js",
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "nodemon server.js",
+    "test": "node --test",
+    "start": "node server.js",
     "dev": "nodemon server.js",
     "seed:admin": "node scripts/seedAdmin.js"
   },
@@ -14,21 +17,32 @@
   "license": "ISC",
   "dependencies": {
     "bcryptjs": "^3.0.3",
-    "cloudinary": "^1.41.3",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.6",
     "docx": "^9.11.0",
     "dotenv": "^18.0.5",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "mammoth": "^1.13.0",
-    "mongoose": "^9.10.4",
-    "multer": "^2.4.0",
-    "multer-storage-cloudinary": "^4.0.0",
-    "nodemailer": "^10.0.15",
-    "nodemon": "^3.1.14",
+    "mongoose": "^9.13.3",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.6",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.20.2",
     "pptxgenjs": "^4.0.1",
     "sharp": "^0.35.5"
+  },
+  "overrides": {
+    "pptxgenjs": {
+      "image-size": "^2.0.3"
+    },
+    "body-parser": "^2.4.0",
+    "qs": "^6.17.1",
+    "nodemon": {
+      "minimatch": "^11.0.12"
+    }
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
   }
 }

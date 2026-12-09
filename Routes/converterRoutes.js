@@ -1,5 +1,7 @@
+import { trackTool } from "../Middleware/toolUsage.js";
 import express from "express";
 import multer from "multer";
+import { withDirectUpload } from "./transferRoutes.js";
 import { wordToPdf, pdfToWord, imageToPdf } from "../Controllers/converterController.js";
 
 const router = express.Router();
@@ -11,12 +13,12 @@ const upload = multer({
 });
 
 // POST /api/converter/word-to-pdf
-router.post("/word-to-pdf", upload.single("file"), wordToPdf);
+router.post("/word-to-pdf", trackTool("word-to-pdf"), withDirectUpload(upload.single("file")), wordToPdf);
 
 // POST /api/converter/pdf-to-word
-router.post("/pdf-to-word", upload.single("file"), pdfToWord);
+router.post("/pdf-to-word", trackTool("pdf-to-word"), withDirectUpload(upload.single("file")), pdfToWord);
 
 // POST /api/converter/image-to-pdf (supports multiple images via field 'files' or 'images')
-router.post("/image-to-pdf", upload.any(), imageToPdf);
+router.post("/image-to-pdf", trackTool("image-to-pdf"), withDirectUpload(upload.any()), imageToPdf);
 
 export default router;

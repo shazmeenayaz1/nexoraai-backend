@@ -1,3 +1,4 @@
+import { sendDownload } from "../Config/sendPayload.js";
 import pptxgen from "pptxgenjs";
 
 const templateThemes = {
@@ -80,13 +81,19 @@ const templateThemes = {
 
 export const generatePptx = async (req, res) => {
   try {
-    const { slides, templateId, topic } = req.body;
+    const { slides, templateId, topic } = req.body || {};
 
-    if (!slides || !Array.isArray(slides) || slides.length === 0) {
+    if (!Array.isArray(slides) || slides.length === 0 || slides.length > 100 ||
+        slides.some((slide) => !slide || typeof slide !== "object" || Array.isArray(slide) ||
+          ["badge", "title", "subtitle", "description", "author", "footerText", "highlight"].some(
+            (key) => slide[key] != null && typeof slide[key] !== "string"
+          ) || (slide.bulletPoints != null && (!Array.isArray(slide.bulletPoints) ||
+            slide.bulletPoints.some((point) => typeof point !== "string")))) ||
+        (topic != null && typeof topic !== "string")) {
       return res.status(400).json({ success: false, message: "No slide content provided" });
     }
 
-    const themeKey = (templateId && templateThemes[templateId]) ? templateId : "modern";
+    const themeKey = typeof templateId === "string" && Object.hasOwn(templateThemes, templateId) ? templateId : "modern";
     const theme = templateThemes[themeKey];
 
     const pres = new pptxgen();
@@ -448,10 +455,7 @@ export const generatePptx = async (req, res) => {
     const safeTitle = (topic || "presentation").replace(/[^a-zA-Z0-9_-]/g, "_");
     const filename = `${safeTitle}.pptx`;
 
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Content-Length", pptxBuffer.length);
-    res.send(pptxBuffer);
+    await sendDownload(res, pptxBuffer, "application/vnd.openxmlformats-officedocument.presentationml.presentation", filename);
   } catch (error) {
     console.error("PPTX generation error:", error);
     res.status(500).json({ success: false, message: error.message || "Failed to generate PPTX" });
